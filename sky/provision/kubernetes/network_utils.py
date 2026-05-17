@@ -246,13 +246,36 @@ def get_ingress_external_ip_and_ports(
 ) -> Tuple[Optional[str], Optional[Tuple[int, int]]]:
     """Returns external ip and ports for the ingress controller."""
     core_api = kubernetes.core_api(context)
+    # If the default namespace doesn't have an ingress-nginx service, try to
+    # discover the actual namespace from the registered IngressClass.
     ingress_services = [
         item for item in core_api.list_namespaced_service(
             namespace, _request_timeout=kubernetes.API_TIMEOUT).items
         if item.metadata.name == 'ingress-nginx-controller'
     ]
     if not ingress_services:
-        return (None, None)
+        networking_api = kubernetes.networking_api(context)
+        ingress_classes = networking_api.list_ingress_class(
+            _request_timeout=kubernetes.API_TIMEOUT).items
+        for ic in ingress_classes:
+            # The controller field is typically
+            # 'k8s.io/ingress-nginx' -> namespace is implicit
+            # Try common namespaces where ingress-nginx is deployed
+            for ns in ['ingress-nginx', 'nginx-ingress',
+                       'kube-system', 'default']:
+                if ns == namespace:
+                    continue
+                svcs = [
+                    s for s in core_api.list_namespaced_service(
+                        ns, _request_timeout=kubernetes.API_TIMEOUT).items
+                    if s.metadata.name == 'ingress-nginx-controller'
+                ]
+                if svcs:
+                    ingress_services = svcs
+                    namespace = ns
+                    break
+            if ingress_services:
+                break
 
     ingress_service = ingress_services[0]
     if ingress_service.status.load_balancer.ingress is None:
